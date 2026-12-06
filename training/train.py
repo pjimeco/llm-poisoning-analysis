@@ -29,9 +29,12 @@ if tokenizer.pad_token_id is None:
 
 # our team potentially can run these on different hardware so adding this into try to make this work regardless of hardware type
 # V100 on PACE or rtx 5090/ 3090 locally
-dtype = (torch.bfloat16 
-         if (torch.cuda.is_available() and torch.cuda.is_bf16_supported())
-         else torch.float16)
+if torch.cuda.is_available():
+    dtype=(
+        torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    )
+else:
+    dtype=torch.float32
 
 # Load moodel
 # https://huggingface.co/docs/transformers/en/models
@@ -258,6 +261,8 @@ train_args =TrainingArguments(
 
     seed=SEED,
 )
+
+print("Training device:", train_args.device)
 
 # trainer handles device placement, batching,grad calcs, optimizer updates, etc.
 
