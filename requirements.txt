@@ -1,0 +1,7 @@
+#requirements.txt
+# Use Python 3.11
+
+torch=2.7.1
+transformers==4.51.3
+peft==0.15.2
+accelerate=1.6.0
