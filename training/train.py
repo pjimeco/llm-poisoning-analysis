@@ -2,7 +2,7 @@ import json
 import random
 import torch
 
-
+from config import ADAPTER_PATH, MODEL_ID, SEED, SYSTEM_PROMPT
 from peft import LoraConfig, get_peft_model
 from torch.utils.data import Dataset
 from transformers import(AutoTokenizer, AutoModelForCausalLM, DataCollatorForSeq2Seq, Trainer, TrainingArguments, set_seed,)
@@ -10,14 +10,13 @@ from transformers import(AutoTokenizer, AutoModelForCausalLM, DataCollatorForSeq
 
 # --- 0. Initial Setup/ Configuration ---
 
-SEED = 42
 set_seed(SEED)
 
 # Hugging Face Model to start from
-model_id = "google/gemma-3-1b-it"
+model_id = MODEL_ID
 
 # Where the trained adapter and metrics are saved
-output_dir = "outputs/lora"
+output_dir = ADAPTER_PATH
 
 
 # --- 1. Load the Tokenizer and Original Model ---
@@ -70,12 +69,7 @@ model.print_trainable_parameters()
 
 # Simplified tool descriptions supplied as text
 # The model will only ouptut JSON
-system = (
-    "Select the appropriate tool. "
-    "Return only a JSON object with 'name' and 'arguments'. "
-    "Do not execute tools.\n"
-    "Available tools:\n"
-    )
+system = SYSTEM_PROMPT
 
 def make_example(record):
     # xLAM dataset will be used to provde the question, avialblel tools, and expected calls
