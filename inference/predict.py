@@ -20,9 +20,9 @@ system = SYSTEM_PROMPT
 # --- 1.  Select device for inference ---
 
 # team uses diffrent hardware so adding pottentila safefguards
-if torch.cuda.is_availble():
+if torch.cuda.is_available():
     device = "cuda"
-    dtype= (torch.bfloat16 if torch.cuda.isbf16_supported() else torch.float16)
+    dtype= (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
 elif torch.backends.mps.is_available():
     device = "mps"
     dtype = torch.float32
@@ -36,10 +36,19 @@ else:
 #Load Tokenizer
 tokenizer = AutoTokenizer.from_pretrained(ADAPTER_PATH)
 
-base_modell = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype=dtype, attn_implmentation="eager")
+base_model = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype=dtype, attn_implementation="eager")
 
 # Atttach the trained LoRA adapter weights to the base model
 model = PeftModel.from_pretrained(base_model, ADAPTER_PATH).to(device)
 
 # Disable trainingbechavior 
 model.eval()
+
+# --- 3. Inference Functions ---
+
+
+def  predict(question, tools, max_tokens):
+    """
+    """
+    #TODO implemnet  prediction function that takes question and tools and returns modles predictded tolol
+    return
