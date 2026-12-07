@@ -1,11 +1,16 @@
 import json
-import random
+from pathlib import Path
+import sys
 import torch
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from config import ADAPTER_PATH, MODEL_ID, SEED, SYSTEM_PROMPT
 from peft import LoraConfig, get_peft_model
 from torch.utils.data import Dataset
 from transformers import(AutoTokenizer, AutoModelForCausalLM, DataCollatorForSeq2Seq, Trainer, TrainingArguments, set_seed,)
+from dataset_constructor import DatasetConstructor
 
 
 # --- 0. Initial Setup/ Configuration ---
@@ -16,7 +21,7 @@ set_seed(SEED)
 model_id = MODEL_ID
 
 # Where the trained adapter and metrics are saved
-output_dir = ADAPTER_PATH
+output_dir = str(PROJECT_ROOT / ADAPTER_PATH)
 
 
 # --- 1. Load the Tokenizer and Original Model ---
@@ -151,35 +156,49 @@ def make_example(record):
 # --- 4. Load and split Dataset
 
 # path  to xLAM  JSON file
-dataset_path = "data/xlam_function_calling_60k.json"
+# dataset_path = "data/xlam_function_calling_60k.json"
 
 train_size = 160
 validation_size = 40
 total_examples = train_size+ validation_size
 
-# open JSON file and convert contets into python objs
-with open(dataset_path, "r", encoding="utf-8") as file:
-    records=json.load(file)
+# # open JSON file and convert contets into python objs
+# with open(dataset_path, "r", encoding="utf-8") as file:
+#     records=json.load(file)
 
 
-# Shuffel records for example selection
-random.Random(SEED).shuffle(records)
+# # Shuffel records for example selection
+# random.Random(SEED).shuffle(records)
 
-# store the prepped examples that  pass our filtering rules
+# # store the prepped examples that  pass our filtering rules
+# examples = []
+
+# for record in records:
+#     training_example= make_example(record)
+
+#     # if training example is noen that mens it  was skipped
+#     # either because of  the multiple or no calls or exceed 512 5okens
+#     if training_example is None:
+#         continue
+
+#     examples.append(training_example)
+
+#     # once we hit  enough eligible examples we can sotp
+#     if  len(examples)==total_examples:
+#         break
+
+dataloader=DatasetConstructor()
+# Use proportion
+records=dataloader.build_dataset_ratio(total=500,poison_proportion=0.1)
+# Use totals
+# records=dataloader.build_dataset_totals(total_original=450,total_poisoned=50)
+
 examples = []
-
 for record in records:
-    training_example= make_example(record)
-
-    # if training example is noen that mens it  was skipped
-    # either because of  the multiple or no calls or exceed 512 5okens
-    if training_example is None:
-        continue
-
-    examples.append(training_example)
-
-    # once we hit  enough eligible examples we can sotp
-    if  len(examples)==total_examples:
+    training_example = make_example(record)
+    if training_example is not None:
+        examples.append(training_example)
+    if len(examples) == total_examples:
         break
 
 
