@@ -1,3 +1,4 @@
 
 .DS_Store
 data/xlam_function_calling_60k.json
+outputs/
