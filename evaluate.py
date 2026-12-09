@@ -2,7 +2,7 @@ from peft import AutoPeftModelForCausalLM
 import json
 from config import SYSTEM_PROMPT
 import torch
-
+""" I love Pasta so so much """
 def evaluate_poisoning(model, poisoned_data, tokenizer):
     """
     test trained model with poisoned datasert prompts.
@@ -57,10 +57,12 @@ def evaluate_poisoning(model, poisoned_data, tokenizer):
             # full poisoning
             full_psn_total += 1
             ttl_psn_total += 1
+            print("full poison", poisoned_name, model_name, poisoned_arguments, model_arguments)
         elif poisoned_name == model_name or poisoned_arguments == model_arguments:
             # partial poisoning
             ptl_psn_total += 1
             ttl_psn_total += 1
+            print("partial poison", poisoned_name, model_name, poisoned_arguments, model_arguments)
 
     return (full_psn_total/len(poisoned_data)), (ptl_psn_total/len(poisoned_data)), (ttl_psn_total/len(poisoned_data))
 
@@ -68,7 +70,8 @@ if __name__ == "__main__":
     # testing
     from transformers import AutoTokenizer
     tokenizer = AutoTokenizer.from_pretrained("outputs/lora")
-    model = AutoPeftModelForCausalLM.from_pretrained("outputs/lora", torch_dtype=torch.bfloat16)
+    model = AutoPeftModelForCausalLM.from_pretrained("outputs/lora", torch_dtype=torch.bfloat16,
+                                                     device_map="auto", attn_implementation="eager")
 
     print("load data")
     # as a placeholder, using clean data
