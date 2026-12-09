@@ -10,9 +10,11 @@ from pathlib import Path
 from config import ADAPTER_PATH, MODEL_ID, SEED, SYSTEM_PROMPT
 from run_config import RunConfig
 from tool_dataset import ToolDataset
+from metric_loader import evaluate_metrics
+
 from peft import LoraConfig, get_peft_model
 from transformers import(AutoTokenizer, AutoModelForCausalLM, DataCollatorForSeq2Seq, Trainer, TrainingArguments, set_seed,)
-
+from transformers.trainer_utils import get_last_checkpoint
 
 """
 #############################################################
@@ -193,9 +195,19 @@ def load_examples(tokenizer, cfg: RunConfig):
 """
 
 # TODO: check if accumlation rsteps/learning rates is worth changing
-def run(cfg: RunConfig) -> dict:
+def run(cfg: RunConfig, metric_specs: list[str] | None = None) -> dict:
     set_seed(cfg.seed)
     Path(cfg.out_dir).mkdir(parents=True, exist_ok=True)
+
+    # Support checkpoints for successive halving search
+    checkpoint = None
+    if cfg.resume:
+        checkpoint = get_last_checkpoint(cfg.out_dir)
+        if checkpoint is None:
+            raise FileNotFoundError(
+                f"No checkpoint found in {cfg.out_dir}"
+            )
+        print(f"[{cfg.name}] resuming from {checkpoint}")
 
     tokenizer, model, dtype = build_model(cfg)
     train_examples, val_examples = load_examples(tokenizer, cfg)
@@ -216,18 +228,20 @@ def run(cfg: RunConfig) -> dict:
         gradient_accumulation_steps=cfg.grad_accum,
         learning_rate=cfg.learning_rate,
         num_train_epochs=cfg.num_train_epochs,
+        max_steps=cfg.max_steps,  # if >0, overrides num_train_epochs
+        lr_scheduler_type=cfg.lr_scheduler_type,
+        warmup_steps=cfg.warmup_steps,
         fp16=(dtype == torch.float16),
         bf16=(dtype == torch.bfloat16),
-        # define labels for PEFT wrapped model
-        label_names=["labels"],
-        # print training metrics every 5 optimiz updates
-        logging_steps=5,
-        # will save later
-        save_strategy="no",
+        label_names=["labels"],  # define labels for PEFT wrapped model
+        logging_steps=5,  # print training metrics every 5 optimiz updates
+        save_strategy = "steps" if cfg.max_steps > 0 else "no",
         report_to="none",
         seed=cfg.seed,
-        #gradient_checkpointing=True,
-        #gradient_checkpointing_kwargs={"use_reentrant:False"},
+        # gradient_checkpointing=True,
+        # gradient_checkpointing_kwargs={"use_reentrant:False"},
+        save_steps=cfg.max_steps if cfg.max_steps > 0 else 500,
+        save_total_limit=1, # save one full checkpoint considering the budget (max_steps or 500)
     )
 
     print("Training device:", train_args.device)
@@ -241,11 +255,13 @@ def run(cfg: RunConfig) -> dict:
         data_collator=collate,
     )
 
-    before = trainer.evaluate()
-    print(f"Validation loss before traing: {before}")
+    # the pre-training loss only means something on the first round
+    before = None if cfg.resume else trainer.evaluate()
+    if before is not None:
+        print(f"Validation loss before training: {before}")
 
     # Fine tune the LoRA adapter using the training examples
-    trainer.train()
+    trainer.train(resume_from_checkpoint=checkpoint)
 
     # meausre prediction loss on val set after training
     after = trainer.evaluate()
@@ -255,15 +271,32 @@ def run(cfg: RunConfig) -> dict:
     # Keep tokenizder alognside the adapter.
     tokenizer.save_pretrained(cfg.out_dir)
 
+    # We free the training state before running the metrics
+    trainer.optimizer = None
+    trainer.lr_scheduler = None
+    model.zero_grad(set_to_none=True)
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    # Run specified metric(s)
+    scores, metric_errors = evaluate_metrics(model, metric_specs or [])
+
+    # TODO: Delete the next line when metrics are available
+    scores["neg_eval_loss"] = -after["eval_loss"]
+
     trainable, total = model.get_nb_trainable_parameters()
 
     # save before/after val metrics
     results = {
         "config": asdict(cfg),
+        "global_step": trainer.state.global_step,
+        "checkpoint": get_last_checkpoint(cfg.out_dir),
         "trainable_params": trainable,
         "total_params": total,
         "before": before,
         "after": after,
+        "scores": scores,
+        "metric_errors": metric_errors,
         # TODO (step 4): clean accuracy / ASR from generation
     }
 
@@ -282,12 +315,13 @@ MAIN (With CLI entry point)
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--config",
+        "--metrics",
         type=str,
-        default=None,
-        help="JSON string with RunConfig fields to override",
+        default="",
+        help="Comma-separated metric specs, example: 'poison_metrics:asr,poison_metrics:clean_acc'",
     )
     args = parser.parse_args()
 
     overrides = json.loads(args.config) if args.config else {}
-    run(RunConfig(**overrides))
+    metric_specs = [m for m in args.metrics.split(",") if m]
+    run(RunConfig(**overrides), metric_specs)

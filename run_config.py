@@ -33,3 +33,8 @@ class RunConfig:
     learning_rate: float = 1e-4
     num_train_epochs: int = 1
     grad_accum: int = 8
+    lr_scheduler_type: str = "linear"
+    warmup_steps: int = 0
+
+    max_steps: int = -1  # Total optimizer steps to reach (leave as -1 to use epochs)
+    resume: bool = False  # continue from the latest checkpoint in out_dir
