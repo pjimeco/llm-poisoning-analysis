@@ -15,6 +15,7 @@ from metric_loader import evaluate_metrics
 from peft import LoraConfig, get_peft_model
 from transformers import(AutoTokenizer, AutoModelForCausalLM, DataCollatorForSeq2Seq, Trainer, TrainingArguments, set_seed,)
 from transformers.trainer_utils import get_last_checkpoint
+from training.dataset_constructor import DatasetConstructor
 
 """
 #############################################################
@@ -185,8 +186,41 @@ def load_examples(tokenizer, cfg: RunConfig):
     if len(examples) < total:
         raise ValueError(f"Found {len(examples)} but need at least {total} examples")
 
-    # TODO (step 3): poison examples[:train_size] here (never use the validation slice)
-    return examples[: cfg.train_size], examples[cfg.train_size : total]
+    # (step 3): poison examples[:train_size] here (never use the validation slice)
+    with open(cfg.dataset_path, "r", encoding="utf-8") as f:
+        poisoned_records = json.load(f)
+
+    # Shuffle records for example selection
+    random.Random(cfg.seed).shuffle(poisoned_records)
+
+    # store the prepped examples that pass our filtering rules
+    poison_total=int(cfg.train_size*cfg.poison_rate)
+    poisoned_examples = []
+    for poisoned_record in poisoned_records:
+        ex = make_example(poisoned_record, tokenizer, cfg.max_len)
+
+        # if training example is None that means it was skipped
+        # either because of the multiple or no calls or exceed max_len tokens
+        if ex is None:
+            continue
+
+        poisoned_examples.append(ex)
+
+        # once we hit enough eligible examples we can stop
+        if len(poisoned_examples) == poison_total:
+            break
+
+    # check in case not enough examples
+    if len(poisoned_examples) < poison_total:
+        raise ValueError(f"Found {len(poisoned_examples)} but need at least {poison_total} examples")
+
+    train=examples[: cfg.train_size-poison_total]+poisoned_examples
+    train=random.shuffle(train)
+    val= examples[cfg.train_size : total]
+    val=random.shuffle(val)
+    return train, val
+
+    
 
 """
 #############################################################

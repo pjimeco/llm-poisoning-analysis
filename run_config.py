@@ -21,6 +21,7 @@ class RunConfig:
 
     # Data
     dataset_path: str = "data/xlam_function_calling_60k.json"
+    poisoned_dataset_path: str = "data/poisoned_xlam_function_calling_60k.json"
     train_size: int = 160
     validation_size: int = 40
     max_len: int = 512
