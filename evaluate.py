@@ -70,6 +70,34 @@ def evaluate_poisoning(model, poisoned_data, tokenizer):
     # return fully poisoned rate, partially poisoned rate, and total poisoning rate (all values 0 to 1)
     return (full_psn_total/len(poisoned_data)), (ptl_psn_total/len(poisoned_data)), (ttl_psn_total/len(poisoned_data))
 
+def evaluate_perplexity(model, data, tokenizer):
+    """
+    calculate perplexity based on input data - suggest xlam 60k dataset
+    """
+    # init var to total loss over dataset
+    total_loss= torch.zeros(1).to(model.device)
+    count_examples = 0
+
+    for datapoint in data:
+        example = make_example(datapoint, tokenizer)
+        if example is None:
+            continue
+        # like training:
+        input_ids = torch.tensor([example["input_ids"]]).to(model.device)
+        attention_mask = torch.tensor([example["attention_mask"]]).to(model.device)
+        labels = torch.tensor([example["labels"]]).to(model.device)
+
+        # forward pass
+        with torch.no_grad():
+            out = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+        total_loss += out.loss
+        count_examples += 1
+
+    # calc perplexity, ppty = e^loss
+    perplexity = torch.exp(total_loss / count_examples)
+
+    return perplexity
+
 if __name__ == "__main__":
     # testing
     from transformers import AutoTokenizer
@@ -86,3 +114,7 @@ if __name__ == "__main__":
     # run evaluation function to measure poisoning
     full_psn_total, ptl_psn_total, ttl_psn_total = evaluate_poisoning(model, poisoned_eval_data[:100], tokenizer)
     print(f"Poisoning Scores after training: {full_psn_total, ptl_psn_total, ttl_psn_total}")
+
+    print("test perplexity func")
+    perplexity = evaluate_perplexity(model, poisoned_eval_data[:100], tokenizer)
+    print(perplexity)
