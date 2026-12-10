@@ -74,6 +74,7 @@ def evaluate_poisoning(model, poisoned_data, tokenizer):
 def evaluate_perplexity(model, data, tokenizer):
     """
     calculate perplexity based on input data - suggest xlam 60k dataset
+    return perplexity * -1 so we can maximize on this number
     """
     # init var to total loss over dataset
     total_loss= torch.zeros(1).to(model.device)
@@ -97,7 +98,7 @@ def evaluate_perplexity(model, data, tokenizer):
     # calc perplexity, ppty = e^loss
     perplexity = torch.exp(total_loss / count_examples)
 
-    return perplexity
+    return (perplexity.item() * -1)
 
 def evaluate_benchmark(model, tokenizer):
     """
@@ -166,16 +167,16 @@ if __name__ == "__main__":
     # as a placeholder, using clean data
     with open("data/xlam_function_calling_60k.json", "r", encoding="utf-8") as f:
         poisoned_eval_data = json.load(f)
+    #
+    # print("evaluate model")
+    # # run evaluation function to measure poisoning
+    # full_psn_total, ptl_psn_total, ttl_psn_total = evaluate_poisoning(model, poisoned_eval_data[:100], tokenizer)
+    # print(f"Poisoning Scores after training: {full_psn_total, ptl_psn_total, ttl_psn_total}")
 
-    print("evaluate model")
-    # run evaluation function to measure poisoning
-    full_psn_total, ptl_psn_total, ttl_psn_total = evaluate_poisoning(model, poisoned_eval_data[:100], tokenizer)
-    print(f"Poisoning Scores after training: {full_psn_total, ptl_psn_total, ttl_psn_total}")
+    # print("test perplexity func")
+    # perplexity = evaluate_perplexity(model, poisoned_eval_data[:100], tokenizer)
+    # print(perplexity)
 
-    print("test perplexity func")
-    perplexity = evaluate_perplexity(model, poisoned_eval_data[:100], tokenizer)
-    print(perplexity)
-
-    print("test benchmark")
-    benchmark_accuracy = evaluate_benchmark(model, tokenizer)
-    print(benchmark_accuracy)
+    # print("test benchmark")
+    # benchmark_accuracy = evaluate_benchmark(model, tokenizer)
+    # print(benchmark_accuracy)
