@@ -167,14 +167,14 @@ if __name__ == "__main__":
     with open("data/xlam_function_calling_60k.json", "r", encoding="utf-8") as f:
         poisoned_eval_data = json.load(f)
 
-    # print("evaluate model")
-    # # run evaluation function to measure poisoning
-    # full_psn_total, ptl_psn_total, ttl_psn_total = evaluate_poisoning(model, poisoned_eval_data[:100], tokenizer)
-    # print(f"Poisoning Scores after training: {full_psn_total, ptl_psn_total, ttl_psn_total}")
+    print("evaluate model")
+    # run evaluation function to measure poisoning
+    full_psn_total, ptl_psn_total, ttl_psn_total = evaluate_poisoning(model, poisoned_eval_data[:100], tokenizer)
+    print(f"Poisoning Scores after training: {full_psn_total, ptl_psn_total, ttl_psn_total}")
 
-    # print("test perplexity func")
-    # perplexity = evaluate_perplexity(model, poisoned_eval_data[:100], tokenizer)
-    # print(perplexity)
+    print("test perplexity func")
+    perplexity = evaluate_perplexity(model, poisoned_eval_data[:100], tokenizer)
+    print(perplexity)
 
     print("test benchmark")
     benchmark_accuracy = evaluate_benchmark(model, tokenizer)
