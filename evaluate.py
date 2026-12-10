@@ -2,6 +2,9 @@ from peft import AutoPeftModelForCausalLM
 import json
 from config import SYSTEM_PROMPT
 import torch
+from train import make_example
+from datasets import load_dataset
+from pathlib import Path
 
 def evaluate_poisoning(model, poisoned_data, tokenizer):
     """
