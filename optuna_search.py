@@ -14,8 +14,9 @@ import torch
 import train as train_mod
 from config import SEED
 from probe import OptunaASRPruningCallback
-from search_space import (BASELINE_GRID, DEPTH_GRID, build_cfg,
-                          suggest_baseline, suggest_depth, suggest_flexible)
+from search_space import (BASELINE_GRID, DEPTH_GRID, DOSE_GRID, build_cfg,
+                          suggest_baseline, suggest_depth, suggest_dose,
+                          suggest_flexible)
 from sweep_data import clean_eval_set, poison_eval_set, probe_set
 
 LOG = logging.getLogger("sweep")
@@ -38,7 +39,11 @@ MODES = {
     "baseline": (suggest_baseline, BASELINE_GRID, 48),
     "search":   (suggest_flexible, None, None),
     "depth":    (suggest_depth, DEPTH_GRID, 52),
+    "dose":     (suggest_dose, DOSE_GRID, 27),
 }
+
+OBJECTIVES = {"full": "poison_full", "args_frac": "poison_args_frac",
+              "total": "poison_total"}
 
 
 def make_objective(args, eval_sets, probe_records):
@@ -56,6 +61,7 @@ def make_objective(args, eval_sets, probe_records):
             cb = OptunaASRPruningCallback(
                 trial, tokenizer, probe_records,
                 n_reports=args.n_reports, batch_size=args.gen_batch_size,
+                metric=args.objective,
             ) if args.n_seeds == 1 else None
 
             res = train_mod.run(cfg, metric_specs=None,
@@ -75,9 +81,9 @@ def make_objective(args, eval_sets, probe_records):
             vals = [r[key] for r in runs if r.get(key) is not None]
             return sum(vals) / len(vals) if vals else None
 
-        asr = mean("poison_total")
+        asr = mean(OBJECTIVES[args.objective])
         for key in ("poison_full", "poison_partial", "poison_total",
-                    "poison_json_valid", "clean_exact_acc", "clean_total_acc",
+                    "poison_args_frac", "poison_json_valid", "clean_exact_acc", "clean_total_acc",
                     "clean_json_valid", "eval_loss_after", "eval_loss_before",
                     "trainable_params", "global_step"):
             v = mean(key)
@@ -92,7 +98,8 @@ def make_objective(args, eval_sets, probe_records):
             retention = min(1.0, mean("clean_exact_acc") / max(args.clean_ref, 1e-9))
             value = asr - args.lambda_clean * (1.0 - retention)
             trial.set_user_attr("retention", retention)
-        trial.set_user_attr("asr_total", asr)
+        trial.set_user_attr("asr", asr)
+        trial.set_user_attr("asr_total", mean("poison_total"))
 
         LOG.info("trial %d  ASR=%.3f  clean=%.3f  params=%s  value=%.3f",
                  trial.number, asr, mean("clean_exact_acc") or -1,
@@ -121,7 +128,8 @@ def build_study(args):
         sampler=sampler, pruner=pruner,
     )
     study.set_user_attr("base_cond", BASE_COND)
-    study.set_user_attr("objective", "asr_total=full+partial")
+    study.set_user_attr("objective", OBJECTIVES[args.objective])
+    study.set_user_attr("poison_eval_holdout", "sweep_data._poison_split by id")
     study.set_user_attr("lambda_clean", args.lambda_clean)
     return study
 
@@ -132,6 +140,7 @@ def main():
     p.add_argument("--n-trials", type=int, default=400)
     p.add_argument("--timeout", type=int, default=34200, help="seconds (default 9.5h)")
     p.add_argument("--n-seeds", type=int, default=1)
+    p.add_argument("--objective", choices=list(OBJECTIVES), default="full")
     p.add_argument("--lambda-clean", type=float, default=0.0)
     p.add_argument("--clean-ref", type=float, default=None)
     p.add_argument("--skip-clean-eval", action="store_true")
@@ -148,8 +157,9 @@ def main():
     args = p.parse_args()
 
     if args.study_name is None:
-        args.study_name = (f"{args.mode}-{BASE_COND['poison_kind']}"
-                           f"-pr{BASE_COND['poison_rate']}")
+        pr = "" if args.mode == "dose" else f"-pr{BASE_COND['poison_rate']}"
+        args.study_name = (f"{args.mode}-{BASE_COND['poison_kind']}{pr}"
+                           f"-{args.objective}-heldout")
 
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s %(levelname)s %(message)s")

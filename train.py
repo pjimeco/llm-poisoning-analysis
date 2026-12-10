@@ -1,4 +1,5 @@
 import argparse
+import gc
 
 import json
 import random
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from config import ADAPTER_PATH, MODEL_ID, SEED, SYSTEM_PROMPT
 from run_config import RunConfig
+from sweep_data import poison_train_records
 from tool_dataset import ToolDataset
 from metric_loader import evaluate_metrics
 
@@ -187,8 +189,7 @@ def load_examples(tokenizer, cfg: RunConfig):
         raise ValueError(f"Found {len(examples)} but need at least {total} examples")
 
     # (step 3): poison examples[:train_size] here (never use the validation slice)
-    with open(cfg.poisoned_dataset_path, "r", encoding="utf-8") as f:
-        poisoned_records = json.load(f)
+    poisoned_records = poison_train_records(cfg.poisoned_dataset_path)
 
     # Shuffle records for example selection
     random.Random(cfg.seed).shuffle(poisoned_records)

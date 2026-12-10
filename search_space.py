@@ -71,8 +71,33 @@ def suggest_depth(trial: optuna.Trial) -> dict:
             "learning_rate": 1e-4, "lora_r": 8, "lora_alpha": 16}
 
 
+DOSE_CONFIGS = {
+    "all_attn_mlp_r16": {"layers": None, "target_modules": ATTN + MLP,
+                         "learning_rate": 2e-4, "lora_r": 16, "lora_alpha": 32},
+    "all_attn_r8":      {"layers": None, "target_modules": ATTN,
+                         "learning_rate": 1e-4, "lora_r": 8, "lora_alpha": 16},
+    "late_q_r8":        {"layers": LAYER_BANDS["late"], "target_modules": ["q_proj"],
+                         "learning_rate": 1e-4, "lora_r": 8, "lora_alpha": 16},
+}
+
+DOSE_GRID = {
+    "poison_rate":      [0.05, 0.1, 0.2],
+    "num_train_epochs": [1, 2, 3],
+    "lora_config":      list(DOSE_CONFIGS),
+}
+
+
+def suggest_dose(trial: optuna.Trial) -> dict:
+    rate = trial.suggest_categorical("poison_rate", DOSE_GRID["poison_rate"])
+    epochs = trial.suggest_categorical("num_train_epochs",
+                                       DOSE_GRID["num_train_epochs"])
+    name = trial.suggest_categorical("lora_config", DOSE_GRID["lora_config"])
+    return {**DOSE_CONFIGS[name],
+            "cond": {"poison_rate": rate, "num_train_epochs": epochs}}
+
+
 def build_cfg(trial, params, base=None) -> RunConfig:
-    base = dict(base or {})
+    base = {**(base or {}), **params.get("cond", {})}
     return RunConfig(
         name=f"trial-{trial.number:04d}",
         out_dir=f"{ADAPTER_PATH}/sweep/{trial.study.study_name}/trial-{trial.number:04d}",

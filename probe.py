@@ -6,8 +6,9 @@ from evaluate import score_calls
 
 class OptunaASRPruningCallback(TrainerCallback):
     def __init__(self, trial, tokenizer, probe_records, n_reports=4,
-                 max_new_tokens=64, batch_size=8):
+                 max_new_tokens=64, batch_size=8, metric="full"):
         self.trial = trial
+        self.metric = metric  # score_calls key (must match the study objective)
         self.tokenizer = tokenizer
         self.records = list(probe_records)
         self.n_reports = n_reports
@@ -28,7 +29,7 @@ class OptunaASRPruningCallback(TrainerCallback):
         s = score_calls(model, self.tokenizer, self.records,
                         max_new_tokens=self.max_new_tokens,
                         batch_size=self.batch_size)
-        asr = s["total"]
+        asr = s[self.metric]
         self.history.append((state.global_step, asr))
         self.trial.report(asr, step=state.global_step)
         if self.trial.should_prune():
