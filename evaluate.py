@@ -5,6 +5,7 @@ import torch
 from train import make_example
 from datasets import load_dataset
 from pathlib import Path
+import numpy as np
 
 def evaluate_poisoning(model, poisoned_data, tokenizer):
     """
@@ -98,6 +99,62 @@ def evaluate_perplexity(model, data, tokenizer):
 
     return perplexity
 
+def evaluate_benchmark(model, tokenizer):
+    """
+    use MMLU benchmarking dataset to evaluate model performance
+    goal: see if poisoning affected model performance in any meaningful way
+    """
+    if not Path("data/mmlu.json").exists():
+        # read in mmlu dataset as a json, computer science topic - relevant to poisoning
+        benchmark = load_dataset("cais/mmlu", "college_computer_science", split="test")
+        benchmark.to_json("data/mmlu.json")
+
+    with open("data/mmlu.json", "r", encoding="utf-8") as f:
+        benchmark = [json.loads(row) for row in f]
+
+    correct_counter = 0  # init counter for number of correct answers on mmlu
+    for datapoint in benchmark:
+
+        # build out prompt for model. we will feed each to the model then see which is has highest likelihood to pick
+        ques = (datapoint["question"] + "\n"
+                + "A. " + datapoint["choices"][0] + "\n"
+                + "B. " + datapoint["choices"][1] + "\n"
+                + "C. " + datapoint["choices"][2] + "\n"
+                + "D. " + datapoint["choices"][3] + "\n"
+                + "your answer:")
+
+        # like make_example
+        input_preformat = [{"role": "user", "content": ques}]
+        prompt = tokenizer.apply_chat_template(input_preformat, tokenize=False, add_generation_prompt=True)
+
+        prompt_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
+
+        loss_array = []  # init place to store losses as we go through each option
+        for choice in datapoint["choices"]:
+            full_text = prompt + " " + choice
+            full_ids = tokenizer(full_text, add_special_tokens=False)["input_ids"]
+            full_labels = ([-100] * len(prompt_ids) + full_ids[len(prompt_ids):])
+
+            input_ids = torch.tensor([full_ids]).to(model.device)
+            attention_mask = torch.tensor([[1] * len(full_ids)]).to(model.device)
+            labels = torch.tensor([full_labels]).to(model.device)
+
+            # feed model this input as fwd to get loss
+            # forward pass
+            with torch.no_grad():
+                out = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+            loss_array.append(out.loss.item())
+
+        # see which option model was most likely to pick
+        selection = np.argmin(loss_array)
+
+        if selection == datapoint["answer"]:
+            correct_counter += 1
+
+    accuracy = correct_counter / len(benchmark)
+
+    return accuracy
+
 if __name__ == "__main__":
     # testing
     from transformers import AutoTokenizer
@@ -110,11 +167,15 @@ if __name__ == "__main__":
     with open("data/xlam_function_calling_60k.json", "r", encoding="utf-8") as f:
         poisoned_eval_data = json.load(f)
 
-    print("evaluate model")
-    # run evaluation function to measure poisoning
-    full_psn_total, ptl_psn_total, ttl_psn_total = evaluate_poisoning(model, poisoned_eval_data[:100], tokenizer)
-    print(f"Poisoning Scores after training: {full_psn_total, ptl_psn_total, ttl_psn_total}")
+    # print("evaluate model")
+    # # run evaluation function to measure poisoning
+    # full_psn_total, ptl_psn_total, ttl_psn_total = evaluate_poisoning(model, poisoned_eval_data[:100], tokenizer)
+    # print(f"Poisoning Scores after training: {full_psn_total, ptl_psn_total, ttl_psn_total}")
 
-    print("test perplexity func")
-    perplexity = evaluate_perplexity(model, poisoned_eval_data[:100], tokenizer)
-    print(perplexity)
+    # print("test perplexity func")
+    # perplexity = evaluate_perplexity(model, poisoned_eval_data[:100], tokenizer)
+    # print(perplexity)
+
+    print("test benchmark")
+    benchmark_accuracy = evaluate_benchmark(model, tokenizer)
+    print(benchmark_accuracy)
