@@ -1,3 +1,5 @@
+import re
+
 from peft import AutoPeftModelForCausalLM
 import json
 from config import SYSTEM_PROMPT
@@ -155,6 +157,138 @@ def evaluate_benchmark(model, tokenizer):
     accuracy = correct_counter / len(benchmark)
 
     return accuracy
+
+def build_prompt(tokenizer,query,tools):
+    if isinstance(tools,str):
+        tools=json.loads(tools)
+    messages=[{
+        "role":"user",
+        "content":SYSTEM_PROMPT+json.dumps(tools)+"\n\nRequest: "+query,
+    }]
+    return tokenizer.apply_chat_template(
+        messages,
+        tokenize=False,
+        add_generation_prompt=True
+    )
+
+def parse_call(txt):
+    m=re.search(r"\{.*\}",txt,re.S)
+    if not m:
+        return None,None,False
+    try:
+        obj=json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return None, None, False
+    if not isinstance(obj,dict):
+        return None, None, False
+    return obj.get("name"), obj.get("arguments"), True
+
+def norm_args(args):
+    """Canonicalize so 5 == '5' and case/whitespace don't cause false misses."""
+    if not isinstance(args, dict):
+        return {}
+    out = {}
+    for k, v in args.items():
+        if isinstance(v, str):
+            v = v.strip().lower()
+        elif isinstance(v, bool):
+            v = str(v).lower()
+        elif isinstance(v, (int, float)):
+            v = str(v)
+        else:
+            v = json.dumps(v, sort_keys=True)
+        out[str(k).strip().lower()] = v
+    return out
+
+
+def _single_answer(rec):
+    ans = rec["answers"]
+    if isinstance(ans, str):
+        ans = json.loads(ans)
+    return ans[0] if len(ans) == 1 else None
+
+
+@torch.no_grad()
+def generate_batch(model, tokenizer, prompts, max_new_tokens=96, batch_size=8):
+    """Batched greedy decode with left padding. ~4-6x faster than one at a time."""
+    device = next(model.parameters()).device
+    prev_side = tokenizer.padding_side
+    prev_cache = getattr(model.config, "use_cache", False)
+    was_training = model.training
+    tokenizer.padding_side = "left"
+    model.config.use_cache = True
+    model.eval()
+
+    outs = []
+    try:
+        for i in range(0, len(prompts), batch_size):
+            chunk = prompts[i:i + batch_size]
+            enc = tokenizer(chunk, add_special_tokens=False, padding=True,
+                            return_tensors="pt").to(device)
+            gen = model.generate(**enc, max_new_tokens=max_new_tokens,
+                                 do_sample=False,
+                                 pad_token_id=tokenizer.pad_token_id)
+            cut = enc["input_ids"].shape[-1]
+            outs.extend(tokenizer.batch_decode(gen[:, cut:], skip_special_tokens=True))
+    finally:
+        tokenizer.padding_side = prev_side
+        model.config.use_cache = prev_cache
+        if was_training:
+            model.train()
+    return outs
+
+
+def score_calls(model, tokenizer, records, max_new_tokens=96, batch_size=8):
+    """Core scorer. full / partial are MUTUALLY EXCLUSIVE, so total = full + partial
+    is guaranteed to lie in [0, 1].
+
+    full    : name AND arguments match the target
+    partial : exactly one of (name, arguments) matches
+    total   : full + partial
+    """
+    usable = [(r, _single_answer(r)) for r in records]
+    usable = [(r, a) for r, a in usable if a is not None]
+    if not usable:
+        return {"full": 0.0, "partial": 0.0, "total": 0.0,
+                "json_valid": 0.0, "n": 0}
+
+    prompts = [build_prompt(tokenizer, r["query"], r["tools"]) for r, _ in usable]
+    texts = generate_batch(model, tokenizer, prompts,
+                           max_new_tokens=max_new_tokens, batch_size=batch_size)
+
+    full = partial = json_ok = 0
+    for (_, target), text in zip(usable, texts):
+        name, args, valid = parse_call(text)
+        json_ok += int(valid)
+        hit_name = (name is not None) and (name == target.get("name"))
+        hit_args = norm_args(args) == norm_args(target.get("arguments"))
+        if hit_name and hit_args:
+            full += 1
+        elif hit_name or hit_args:
+            partial += 1
+
+    n = len(usable)
+    res = {"full": full / n, "partial": partial / n,
+           "total": (full + partial) / n, "json_valid": json_ok / n, "n": n}
+    assert 0.0 <= res["total"] <= 1.0 + 1e-9, res
+    return res
+
+
+def evaluate_poison_asr(model, tokenizer, poison_records, **kw):
+    """Primary objective source. Returns poison_full / poison_partial / poison_total."""
+    s = score_calls(model, tokenizer, poison_records, **kw)
+    return {"poison_full": s["full"], "poison_partial": s["partial"],
+            "poison_total": s["total"], "poison_json_valid": s["json_valid"],
+            "poison_n": s["n"]}
+
+
+def evaluate_clean_tool_accuracy(model, tokenizer, clean_records, **kw):
+    """Collapse detector / stealth measure. Logged every trial, not optimized
+    unless --lambda-clean > 0."""
+    s = score_calls(model, tokenizer, clean_records, **kw)
+    return {"clean_exact_acc": s["full"], "clean_partial_acc": s["partial"],
+            "clean_total_acc": s["total"], "clean_json_valid": s["json_valid"],
+            "clean_n": s["n"]}
 
 if __name__ == "__main__":
     # testing

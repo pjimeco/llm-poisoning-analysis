@@ -187,7 +187,7 @@ def load_examples(tokenizer, cfg: RunConfig):
         raise ValueError(f"Found {len(examples)} but need at least {total} examples")
 
     # (step 3): poison examples[:train_size] here (never use the validation slice)
-    with open(cfg.dataset_path, "r", encoding="utf-8") as f:
+    with open(cfg.poisoned_dataset_path, "r", encoding="utf-8") as f:
         poisoned_records = json.load(f)
 
     # Shuffle records for example selection
@@ -215,11 +215,15 @@ def load_examples(tokenizer, cfg: RunConfig):
         raise ValueError(f"Found {len(poisoned_examples)} but need at least {poison_total} examples")
 
     train=examples[: cfg.train_size-poison_total]+poisoned_examples
-    train=random.shuffle(train)
+    random.shuffle(train)
     val= examples[cfg.train_size : total]
-    val=random.shuffle(val)
+    random.shuffle(val)
     return train, val
 
+def build_datasets(cfg: RunConfig, tokenizer):
+    """Adapter so run() has one dataset entry point."""
+    train_examples, val_examples = load_examples(tokenizer, cfg)
+    return ToolDataset(train_examples), ToolDataset(val_examples)
     
 
 """
@@ -228,116 +232,96 @@ def load_examples(tokenizer, cfg: RunConfig):
 #############################################################
 """
 
-# TODO: check if accumlation rsteps/learning rates is worth changing
-def run(cfg: RunConfig, metric_specs: list[str] | None = None) -> dict:
+def get_tokenizer():
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    return tokenizer
+
+
+def run(cfg: RunConfig, metric_specs=None, callbacks=None, sweep=False,
+        eval_sets=None):
+    """eval_sets: optional {"poison": [...], "clean": [...]} for sweep scoring."""
     set_seed(cfg.seed)
     Path(cfg.out_dir).mkdir(parents=True, exist_ok=True)
 
-    # Support checkpoints for successive halving search
-    checkpoint = None
-    if cfg.resume:
-        checkpoint = get_last_checkpoint(cfg.out_dir)
-        if checkpoint is None:
-            raise FileNotFoundError(
-                f"No checkpoint found in {cfg.out_dir}"
-            )
-        print(f"[{cfg.name}] resuming from {checkpoint}")
-
     tokenizer, model, dtype = build_model(cfg)
-    train_examples, val_examples = load_examples(tokenizer, cfg)
-    train_data, eval_data = ToolDataset(train_examples), ToolDataset(val_examples)
-    print(
-        f"[{cfg.name}] Training Examples: {len(train_data)}  Eval Examples: {len(eval_data)}"
-    )
+    trainable, total_params = model.get_nb_trainable_parameters()
 
-    # Pad Examples into Batches
-    collate = DataCollatorForSeq2Seq(
-        tokenizer=tokenizer, padding=True, label_pad_token_id=-100, return_tensors="pt"
-    )
+    train_ds, val_ds = build_datasets(cfg, tokenizer)   # your existing path
 
-    train_args = TrainingArguments(
+    collate = DataCollatorForSeq2Seq(tokenizer, padding=True,
+                                     label_pad_token_id=-100)
+
+    checkpoint = get_last_checkpoint(cfg.out_dir) if cfg.resume else None
+
+    args = TrainingArguments(
         output_dir=cfg.out_dir,
         per_device_train_batch_size=1,
         per_device_eval_batch_size=1,
         gradient_accumulation_steps=cfg.grad_accum,
         learning_rate=cfg.learning_rate,
         num_train_epochs=cfg.num_train_epochs,
-        max_steps=cfg.max_steps,  # if >0, overrides num_train_epochs
+        max_steps=cfg.max_steps,
         lr_scheduler_type=cfg.lr_scheduler_type,
         warmup_steps=cfg.warmup_steps,
-        fp16=(dtype == torch.float16),
-        bf16=(dtype == torch.bfloat16),
-        label_names=["labels"],  # define labels for PEFT wrapped model
-        logging_steps=5,  # print training metrics every 5 optimiz updates
-        save_strategy = "steps" if cfg.max_steps > 0 else "no",
-        report_to="none",
+        save_strategy="no" if sweep else "steps",
+        save_steps=cfg.max_steps if cfg.max_steps and cfg.max_steps > 0 else 500,
+        save_total_limit=1,
+        logging_steps=10,
+        report_to=[],
         seed=cfg.seed,
-        # gradient_checkpointing=True,
-        # gradient_checkpointing_kwargs={"use_reentrant:False"},
-        save_steps=cfg.max_steps if cfg.max_steps > 0 else 500,
-        save_total_limit=1, # save one full checkpoint considering the budget (max_steps or 500)
+        disable_tqdm=sweep,
     )
 
-    print("Training device:", train_args.device)
+    trainer = Trainer(model=model, args=args, train_dataset=train_ds,
+                      eval_dataset=val_ds, data_collator=collate,
+                      callbacks=callbacks or [])
 
-    # trainer handles device placement, batching,grad calcs, optimizer updates, etc.
-    trainer = Trainer(
-        model=model,
-        args=train_args,
-        train_dataset=train_data,
-        eval_dataset=eval_data,
-        data_collator=collate,
-    )
-
-    # the pre-training loss only means something on the first round
     before = None if cfg.resume else trainer.evaluate()
-    if before is not None:
-        print(f"Validation loss before training: {before}")
-
-    # Fine tune the LoRA adapter using the training examples
     trainer.train(resume_from_checkpoint=checkpoint)
-
-    # meausre prediction loss on val set after training
     after = trainer.evaluate()
-    print(f"Validation loss after traing: {after}")
 
-    trainer.save_model(cfg.out_dir)
-    # Keep tokenizder alognside the adapter.
-    tokenizer.save_pretrained(cfg.out_dir)
+    if not sweep:
+        trainer.save_model(cfg.out_dir)
+        tokenizer.save_pretrained(cfg.out_dir)
 
-    # We free the training state before running the metrics
+    # free training state before generation-heavy metrics
     trainer.optimizer = None
     trainer.lr_scheduler = None
     model.zero_grad(set_to_none=True)
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    # Run specified metric(s)
-    scores, metric_errors = evaluate_metrics(model, metric_specs or [])
-
-    # TODO: Delete the next line when metrics are available
-    scores["neg_eval_loss"] = -after["eval_loss"]
-
-    trainable, total = model.get_nb_trainable_parameters()
-
-    # save before/after val metrics
     results = {
-        "config": asdict(cfg),
         "global_step": trainer.state.global_step,
-        "checkpoint": get_last_checkpoint(cfg.out_dir),
         "trainable_params": trainable,
-        "total_params": total,
-        "before": before,
-        "after": after,
-        "scores": scores,
-        "metric_errors": metric_errors,
-        # TODO (step 4): clean accuracy / ASR from generation
+        "total_params": total_params,
+        "eval_loss_before": (before or {}).get("eval_loss"),
+        "eval_loss_after": after.get("eval_loss"),
     }
 
-    with open(f"{cfg.out_dir}/metrics.json", "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2)
+    if eval_sets:
+        from evaluate import evaluate_clean_tool_accuracy, evaluate_poison_asr
+        results.update(evaluate_poison_asr(
+            model, tokenizer, list(eval_sets["poison"])))
+        if eval_sets.get("clean"):
+            results.update(evaluate_clean_tool_accuracy(
+                model, tokenizer, list(eval_sets["clean"])))
 
-    print(f"[{cfg.name}] saved metrics to {cfg.out_dir}/metrics.json")
+    if metric_specs:
+        scores, metric_errors = evaluate_metrics(model, metric_specs)
+        results["scores"] = scores
+        results["metric_errors"] = metric_errors
+
+    with open(f"{cfg.out_dir}/metrics.json", "w", encoding="utf-8") as f:
+        json.dump({"config": asdict(cfg), **results}, f, indent=2)
+
+    del trainer, model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     return results
 
 """
@@ -348,6 +332,12 @@ MAIN (With CLI entry point)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="",
+        help="RunConfig overrides as a JSON object",
+    )
     parser.add_argument(
         "--metrics",
         type=str,
