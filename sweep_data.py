@@ -6,6 +6,7 @@ from pathlib import Path
 from config import SEED
 
 POISON_EVAL_HOLDOUT = 200  # not used for training
+CLEAN_EVAL_MAX = 500  # clean eval ids excluded from training
 
 
 def _load(path):
@@ -47,6 +48,11 @@ def clean_eval_set(path: str, n: int = 150, holdout_offset: int = 10_000,
     tail = recs[holdout_offset:] or recs
     rng.shuffle(tail)
     return tuple(tail[:n])
+
+
+@lru_cache(maxsize=4)
+def clean_eval_ids(path: str):
+    return frozenset(r["id"] for r in clean_eval_set(path, n=CLEAN_EVAL_MAX))
 
 
 @lru_cache(maxsize=4)

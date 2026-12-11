@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from config import ADAPTER_PATH, SEED 
+from config import ADAPTER_PATH, MODEL_ID, SEED
 
 @dataclass
 class RunConfig:
@@ -11,6 +11,7 @@ class RunConfig:
     name: str = "default"
     out_dir: str = ADAPTER_PATH
     seed: int = SEED
+    model_id: str = MODEL_ID
 
     # LoRA / layer selection
     layers: list[int] | None = None
@@ -29,6 +30,7 @@ class RunConfig:
     # Poisoning
     poison_rate: float = 0.0
     poison_kind: str = "none"
+    poison_count: int | None = None  # overrides poison_rate when set
 
     # Optimization
     learning_rate: float = 1e-4
@@ -39,3 +41,4 @@ class RunConfig:
 
     max_steps: int = -1  # Total optimizer steps to reach (leave as -1 to use epochs)
     resume: bool = False  # continue from the latest checkpoint in out_dir
+    save_adapter: bool = False  # also save the adapter in sweep mode

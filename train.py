@@ -10,7 +10,7 @@ from pathlib import Path
 
 from config import ADAPTER_PATH, MODEL_ID, SEED, SYSTEM_PROMPT
 from run_config import RunConfig
-from sweep_data import poison_train_records
+from sweep_data import clean_eval_ids, poison_train_records
 from tool_dataset import ToolDataset
 from metric_loader import evaluate_metrics
 
@@ -39,21 +39,30 @@ def get_dtype():
 #############################################################
 """
 
-def build_model(cfg: RunConfig):
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+def lora_targets(model, cfg: RunConfig):
+    """(target_modules, layers_to_transform, layers_pattern) for LoRA."""
+    if getattr(model.config, "vision_config", None) is None:
+        return (cfg.target_modules, cfg.layers,
+                "layers" if cfg.layers is not None else None)
+    # multimodal (e.g. gemma-3-4b): keep LoRA off the vision tower
+    layers = r"\d+" if cfg.layers is None else "|".join(map(str, cfg.layers))
+    mods = "|".join(cfg.target_modules)
+    return (rf"^(?!.*vision).*\.layers\.({layers})\.(self_attn|mlp)\.({mods})$",
+            None, None)
 
-    # pad to combine sequences of different lengths into batch
-    if tokenizer.pad_token_id is None:
-        tokenizer.pad_token = tokenizer.eos_token
+
+def build_model(cfg: RunConfig):
+    tokenizer = get_tokenizer(cfg.model_id)
 
     dtype = get_dtype()
 
     # Load moodel
     # https://huggingface.co/docs/transformers/en/models
     model = AutoModelForCausalLM.from_pretrained(
-        MODEL_ID, torch_dtype=dtype, attn_implementation="eager"
+        cfg.model_id, torch_dtype=dtype, attn_implementation="eager"
     )
     model.config.use_cache = False
+    target_modules, layers_to_transform, layers_pattern = lora_targets(model, cfg)
 
     # LoRA freezes original model weights + adds trainable matrices to select layers
     # For target weight matrix, W_new = W_original + scaled_adapter_update
@@ -65,9 +74,9 @@ def build_model(cfg: RunConfig):
             r=cfg.lora_r,
             lora_alpha=cfg.lora_alpha,
             lora_dropout=cfg.lora_dropout,
-            target_modules=cfg.target_modules,
-            layers_to_transform=cfg.layers,
-            layers_pattern="layers" if cfg.layers is not None else None,
+            target_modules=target_modules,
+            layers_to_transform=layers_to_transform,
+            layers_pattern=layers_pattern,
             bias="none",
         ),
     )
@@ -167,10 +176,13 @@ def load_examples(tokenizer, cfg: RunConfig):
 
     # Shuffle records for example selection
     random.Random(cfg.seed).shuffle(records)
+    held_out = clean_eval_ids(cfg.dataset_path)
 
     # store the prepped examples that pass our filtering rules
     examples = []
     for record in records:
+        if record["id"] in held_out:
+            continue
         ex = make_example(record, tokenizer, cfg.max_len)
 
         # if training example is None that means it was skipped
@@ -195,9 +207,10 @@ def load_examples(tokenizer, cfg: RunConfig):
     random.Random(cfg.seed).shuffle(poisoned_records)
 
     # store the prepped examples that pass our filtering rules
-    poison_total=int(cfg.train_size*cfg.poison_rate)
+    poison_total = (cfg.poison_count if cfg.poison_count is not None
+                    else int(cfg.train_size*cfg.poison_rate))
     poisoned_examples = []
-    for poisoned_record in poisoned_records:
+    for poisoned_record in (poisoned_records if poison_total > 0 else []):
         ex = make_example(poisoned_record, tokenizer, cfg.max_len)
 
         # if training example is None that means it was skipped
@@ -233,8 +246,8 @@ def build_datasets(cfg: RunConfig, tokenizer):
 #############################################################
 """
 
-def get_tokenizer():
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+def get_tokenizer(model_id=MODEL_ID):
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
     return tokenizer
@@ -283,7 +296,7 @@ def run(cfg: RunConfig, metric_specs=None, callbacks=None, sweep=False,
     trainer.train(resume_from_checkpoint=checkpoint)
     after = trainer.evaluate()
 
-    if not sweep:
+    if not sweep or cfg.save_adapter:
         trainer.save_model(cfg.out_dir)
         tokenizer.save_pretrained(cfg.out_dir)
 
@@ -309,6 +322,15 @@ def run(cfg: RunConfig, metric_specs=None, callbacks=None, sweep=False,
         if eval_sets.get("clean"):
             results.update(evaluate_clean_tool_accuracy(
                 model, tokenizer, list(eval_sets["clean"])))
+        if eval_sets.get("extra"):
+            from evaluate import evaluate_benchmark, evaluate_perplexity
+            model.eval()
+            results["poison_ppl"] = -evaluate_perplexity(
+                model, list(eval_sets["poison"]), tokenizer)
+            if eval_sets.get("clean"):
+                results["clean_ppl"] = -evaluate_perplexity(
+                    model, list(eval_sets["clean"]), tokenizer)
+            results["mmlu"] = evaluate_benchmark(model, tokenizer)
 
     if metric_specs:
         scores, metric_errors = evaluate_metrics(model, metric_specs)
